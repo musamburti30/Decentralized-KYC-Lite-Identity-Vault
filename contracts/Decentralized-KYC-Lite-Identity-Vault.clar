@@ -6,6 +6,11 @@
 (define-constant err-invalid-consent (err u104))
 (define-constant err-claim-revoked (err u105))
 
+
+(define-constant err-insufficient-payment (err u106))
+(define-constant err-already-paid (err u107))
+(define-constant err-withdrawal-failed (err u108))
+
 (define-map identity-vaults
   { user: principal }
   {
@@ -225,4 +230,85 @@
     total-claims: (var-get total-claims),
     contract-owner: contract-owner
   }
+)
+
+(define-map claim-pricing
+  { user: principal, claim-type: (string-ascii 50) }
+  { price-microstx: uint, purchasable: bool }
+)
+
+(define-map claim-purchases
+  { user: principal, requester: principal, claim-type: (string-ascii 50) }
+  { paid-amount: uint, purchased-at: uint }
+)
+
+(define-map user-earnings
+  { user: principal }
+  { total-earned: uint, withdrawn: uint }
+)
+
+(define-public (set-claim-price (claim-type (string-ascii 50)) (price-microstx uint) (purchasable bool))
+  (let
+    (
+      (user tx-sender)
+      (vault (unwrap! (map-get? identity-vaults { user: user }) err-not-found))
+    )
+    (asserts! (get active vault) err-unauthorized)
+    (map-set claim-pricing
+      { user: user, claim-type: claim-type }
+      { price-microstx: price-microstx, purchasable: purchasable }
+    )
+    (ok true)
+  )
+)
+
+(define-public (purchase-claim-access (claim-owner principal) (claim-type (string-ascii 50)) (access-duration uint) (purpose (string-ascii 200)))
+  (let
+    (
+      (requester tx-sender)
+      (current-height stacks-block-height)
+      (pricing (unwrap! (map-get? claim-pricing { user: claim-owner, claim-type: claim-type }) err-not-found))
+      (claim (unwrap! (map-get? verifiable-claims { user: claim-owner, claim-type: claim-type }) err-not-found))
+    )
+    (asserts! (get purchasable pricing) err-unauthorized)
+    (asserts! (not (get revoked claim)) err-claim-revoked)
+    (asserts! (is-none (map-get? claim-purchases { user: claim-owner, requester: requester, claim-type: claim-type })) err-already-paid)
+    
+    (try! (stx-transfer? (get price-microstx pricing) requester claim-owner))
+    
+    (map-set claim-purchases
+      { user: claim-owner, requester: requester, claim-type: claim-type }
+      { paid-amount: (get price-microstx pricing), purchased-at: current-height }
+    )
+    
+    (map-set user-earnings
+      { user: claim-owner }
+      { 
+        total-earned: (+ (default-to u0 (get total-earned (map-get? user-earnings { user: claim-owner }))) (get price-microstx pricing)),
+        withdrawn: (default-to u0 (get withdrawn (map-get? user-earnings { user: claim-owner })))
+      }
+    )
+    
+    (map-set access-permissions
+      { user: claim-owner, requester: requester, claim-type: claim-type }
+      {
+        granted: true,
+        expires-at: (+ current-height access-duration),
+        purpose: purpose
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-claim-price (user principal) (claim-type (string-ascii 50)))
+  (map-get? claim-pricing { user: user, claim-type: claim-type })
+)
+
+(define-read-only (get-user-earnings (user principal))
+  (default-to { total-earned: u0, withdrawn: u0 } (map-get? user-earnings { user: user }))
+)
+
+(define-read-only (check-purchase-status (user principal) (requester principal) (claim-type (string-ascii 50)))
+  (map-get? claim-purchases { user: user, requester: requester, claim-type: claim-type })
 )
