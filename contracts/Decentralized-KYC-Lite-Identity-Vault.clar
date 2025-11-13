@@ -312,3 +312,74 @@
 (define-read-only (check-purchase-status (user principal) (requester principal) (claim-type (string-ascii 50)))
   (map-get? claim-purchases { user: user, requester: requester, claim-type: claim-type })
 )
+
+
+(define-map sharing-history
+  { user: principal, requester: principal, claim-type: (string-ascii 50), share-id: uint }
+  { shared-at: uint, purpose: (string-ascii 200), access-duration: uint, was-purchased: bool }
+)
+
+(define-map user-reputation
+  { user: principal }
+  { total-shares: uint, total-received: uint, reputation-score: uint, last-updated: uint }
+)
+
+(define-data-var next-share-id uint u1)
+
+(define-public (record-sharing-event (claim-owner principal) (requester principal) (claim-type (string-ascii 50)) (access-duration uint) (purpose (string-ascii 200)) (was-purchased bool))
+  (let
+    (
+      (current-height stacks-block-height)
+      (share-id (var-get next-share-id))
+      (owner-rep (default-to { total-shares: u0, total-received: u0, reputation-score: u0, last-updated: u0 } (map-get? user-reputation { user: claim-owner })))
+      (requester-rep (default-to { total-shares: u0, total-received: u0, reputation-score: u0, last-updated: u0 } (map-get? user-reputation { user: requester })))
+    )
+    (map-set sharing-history
+      { user: claim-owner, requester: requester, claim-type: claim-type, share-id: share-id }
+      { shared-at: current-height, purpose: purpose, access-duration: access-duration, was-purchased: was-purchased }
+    )
+    (map-set user-reputation
+      { user: claim-owner }
+      { 
+        total-shares: (+ (get total-shares owner-rep) u1),
+        total-received: (get total-received owner-rep),
+        reputation-score: (+ (get reputation-score owner-rep) u10),
+        last-updated: current-height
+      }
+    )
+    (map-set user-reputation
+      { user: requester }
+      { 
+        total-shares: (get total-shares requester-rep),
+        total-received: (+ (get total-received requester-rep) u1),
+        reputation-score: (+ (get reputation-score requester-rep) u5),
+        last-updated: current-height
+      }
+    )
+    (var-set next-share-id (+ share-id u1))
+    (ok share-id)
+  )
+)
+
+(define-read-only (get-sharing-event (claim-owner principal) (requester principal) (claim-type (string-ascii 50)) (share-id uint))
+  (map-get? sharing-history { user: claim-owner, requester: requester, claim-type: claim-type, share-id: share-id })
+)
+
+(define-read-only (get-user-reputation (user principal))
+  (default-to { total-shares: u0, total-received: u0, reputation-score: u0, last-updated: u0 } (map-get? user-reputation { user: user }))
+)
+
+(define-read-only (calculate-trust-score (user principal))
+  (let
+    (
+      (reputation (get-user-reputation user))
+      (shares (get total-shares reputation))
+      (received (get total-received reputation))
+      (base-score (get reputation-score reputation))
+    )
+    (if (> shares u0)
+      (+ base-score (* shares u5))
+      base-score
+    )
+  )
+)
